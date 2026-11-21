@@ -1,13 +1,20 @@
 # JARVIS
 
-
 [🇺🇸 English](README.en.md) · [🇧🇷 Português](README.md)
 
 Assistente pessoal nativo macOS — **100% local**. Ouve, transcreve, responde e fala, tudo neste Mac, sem nenhuma API externa.
 
 ```
-MICROFONE → VAD → Whisper (MLX) → Qwen 3.5 9B → Kokoro Alex pt-BR (MLX) → alto-falantes
+MICROFONE → VAD (app) → Whisper STT ─┐
+                     texto digitado ─┤
+                                     ▼
+           RAG: Knowledge/ (BM25) ─→ Qwen 3.5 9B ⇄ ferramentas MCP (stdio)
+                                     │
+                                     ▼
+                                 Kokoro Alex pt-BR (PCM em streaming) → alto-falantes
 ```
+
+Whisper, Qwen e Kokoro rodam por MLX no backend local; o VAD roda no app.
 
 ## Arquitetura
 
@@ -23,8 +30,8 @@ MICROFONE → VAD → Whisper (MLX) → Qwen 3.5 9B → Kokoro Alex pt-BR (MLX) 
 ├── Backend/              Pipeline de ML em Python
 │   ├── llm/              test_llm.py (benchmark MLX direto)
 │   ├── stt/              transcribe.py, benchmark.py
-│   ├── tts/              synthesize.py (com voice cloning)
-│   ├── api/              server.py (FastAPI em 127.0.0.1:8765)
+│   ├── tts/              synthesize.py (CLI legada Qwen3-TTS, com voice cloning)
+│   ├── api/              server.py (FastAPI em 127.0.0.1:8765), rag.py, mcp_client.py
 │   └── scripts/          end_to_end.py (latência T0–T5)
 ├── Models/               Pesos locais do Qwen MLX (ignorados pelo Git)
 ├── Audio/{input,output,references}/
@@ -39,7 +46,9 @@ MICROFONE → VAD → Whisper (MLX) → Qwen 3.5 9B → Kokoro Alex pt-BR (MLX) 
 Fluxo: o app captura áudio (AVFoundation, 16 kHz mono) e chama os serviços locais
 `POST /stt` → `POST /chat` → `POST /tts/stream`. O backend usa Whisper MLX, o
 Qwen 3.5 9B no próprio processo por MLX-LM e Kokoro MLX. O PCM é reproduzido diretamente
-enquanto chega, sem criar um arquivo TTS no fluxo normal. Conversas digitadas,
+enquanto chega, sem criar um arquivo TTS no fluxo normal. Dentro do `/chat`, o
+backend anexa trechos relevantes de `Knowledge/` (RAG) e deixa o Qwen chamar
+ferramentas MCP antes de responder. Conversas digitadas,
 transcrições STT e respostas do assistente ficam salvas localmente como texto
 pelo SwiftData.
 
@@ -85,7 +94,9 @@ sem Markdown; respostas longas continuam disponíveis quando forem solicitadas.
 
 ## Instalação
 
-Pré-requisitos: macOS 26+, Xcode 26+, Homebrew, uv.
+Pré-requisitos: Mac com Apple Silicon (MLX), macOS 14+ (o visual Liquid Glass
+aparece no macOS 26+), Xcode 26+, [uv](https://docs.astral.sh/uv/) e XcodeGen
+(`brew install xcodegen`).
 
 ```bash
 # 1) Backend Python
@@ -116,7 +127,8 @@ ociosa — não é obrigatório abrir o Terminal.
 ## Uso
 
 - **Microfone**: fale normalmente; depois de detectar voz, o VAD local encerra após ~800 ms de silêncio. O botão Parar continua disponível.
-- **Push to Talk**: segure `⌥ Space` para ouvir, solte para processar.
+- **Push to Talk**: segure `⌥ Space` para ouvir, solte para processar. O atalho é
+  global e precisa de permissão de Acessibilidade (veja Troubleshooting).
 - **Texto**: digite em "Pergunte ao Jarvis..." e pressione Enter.
 - **LLM**: Qwen 3.5 9B local, com raciocínio desativado para reduzir a latência.
 - **Voz**: Kokoro 82M, voz masculina Alex (`pm_alex`) em português brasileiro.
@@ -139,16 +151,17 @@ ociosa — não é obrigatório abrir o Terminal.
 ## Build & execução
 
 Ver acima. O produto final fica em
-`DerivedData/JarvisApp-*/Build/Products/Debug/Jarvis.app` (arm64).
+`~/Library/Developer/Xcode/DerivedData/JarvisApp-*/Build/Products/Debug/Jarvis.app`
+(arm64).
 
-## Settings
+## Ajustes
 
-- **General**: Start at Login, Speak responses, push-to-talk.
-- **LLM**: modelo, temperature e max tokens.
-- **Voice**: Kokoro Alex pt-BR e velocidade.
-- **Transcrição**: Whisper Turbo e idioma, sem usar a permissão Speech da Apple.
-- **Privacy**: processamento local ON, rede OFF.
-- **Advanced**: status do backend, logs, modelos.
+- **Geral**: Iniciar no login, Falar respostas, atalho push-to-talk.
+- **LLM**: modelo, temperatura e máximo de tokens.
+- **Voz**: Kokoro Alex pt-BR e velocidade de fala.
+- **Transcrição**: Whisper Turbo e idioma, sem usar a permissão de Reconhecimento de Fala da Apple.
+- **Privacidade**: processamento local LIGADO, requisições de rede DESLIGADO.
+- **Avançado**: status do backend, logs, modelos.
 
 ## RAG (notas locais)
 
@@ -186,6 +199,8 @@ Qwen responde em voz. Máximo de `mcp.max_tool_steps` rodadas por pergunta.
   - `huggingface.co`, `cdn-lfs.huggingface.co` (modelos)
   - `github.com`, `pypi.org`, `files.pythonhosted.org` (código/pacotes)
 - Nenhum áudio sai do dispositivo.
+- O RAG lê só arquivos locais. Servidores MCP vêm todos desligados; os que você
+  ligar em `Config/mcp.json` rodam com suas permissões e podem usar a rede.
 - O histórico persistente contém somente texto e metadados; arquivos de áudio
   temporários não são mantidos depois de usados.
 
@@ -204,6 +219,8 @@ Qwen responde em voz. Máximo de `mcp.max_tool_steps` rodadas por pergunta.
   e o macOS pode considerar cada novo binário outro app. Use sempre a mesma cópia
   Release instalada ou configure uma identidade Apple Development no Xcode para
   que a autorização sobreviva entre builds.
+- **`⌥ Space` não responde**: autorize o Jarvis em System Settings → Privacy &
+  Security → Accessibility e reabra o app.
 - **Comando mal transcrito**: o Whisper turbo é preciso; se a cena for ruidosa,
   aproxime-se do microfone e reduza ruído ambiente; o VAD só encerra depois de detectar fala.
 
@@ -239,16 +256,22 @@ locais já aquecidos. Veja `Benchmarks/*.json`.
 | TTS Kokoro Alex pt-BR (warm) | 5.58 s de áudio em 0.151 s; RTF 0.027; 36.9× tempo real |
 | End-to-end | rode novamente após a troca da LLM |
 
-Para re-medir:
+O número do Kokoro veio do caminho em streaming (`/tts/stream`). O
+`end_to_end.py` mede o endpoint `/conversation` (WAV), não o streaming do app.
+
+Para re-medir (com o backend rodando para o end-to-end; cada script grava em
+`Benchmarks/` relativo à própria pasta):
 
 ```bash
 cd ~/Developer/Jarvis/Backend
 source .venv/bin/activate
 python llm/test_llm.py
-python stt/benchmark.py
-python tts/synthesize.py
-python scripts/end_to_end.py
+(cd stt && python benchmark.py)
+(cd scripts && python end_to_end.py)
 ```
+
+`tts/synthesize.py` é a CLI legada do Qwen3-TTS (mlx-audio): ela sobrescreve
+`Benchmarks/tts.json` em outro formato e não mede o Kokoro em streaming.
 
 ## Atualizar
 

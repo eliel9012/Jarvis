@@ -6,8 +6,16 @@ Native macOS personal assistant — **100% local**. It listens, transcribes,
 answers and speaks, all on this Mac, with no external APIs.
 
 ```
-MICROPHONE → VAD → Whisper (MLX) → Qwen 3.5 9B → Kokoro Alex pt-BR (MLX) → speakers
+MICROPHONE → VAD (app) → Whisper STT ─┐
+                          typed text ─┤
+                                      ▼
+            RAG: Knowledge/ (BM25) ─→ Qwen 3.5 9B ⇄ MCP tools (stdio)
+                                      │
+                                      ▼
+                                  Kokoro Alex pt-BR (streamed PCM) → speakers
 ```
+
+Whisper, Qwen and Kokoro run through MLX in the local backend; VAD runs in the app.
 
 ## Architecture
 
@@ -23,21 +31,25 @@ MICROPHONE → VAD → Whisper (MLX) → Qwen 3.5 9B → Kokoro Alex pt-BR (MLX)
 ├── Backend/              Python ML pipeline
 │   ├── llm/              test_llm.py (direct MLX benchmark)
 │   ├── stt/              transcribe.py, benchmark.py
-│   ├── tts/              synthesize.py (with voice cloning)
-│   ├── api/              server.py (FastAPI on 127.0.0.1:8765)
+│   ├── tts/              synthesize.py (legacy Qwen3-TTS CLI, with voice cloning)
+│   ├── api/              server.py (FastAPI on 127.0.0.1:8765), rag.py, mcp_client.py
 │   └── scripts/          end_to_end.py (latency T0–T5)
 ├── Models/               Local Qwen MLX weights (Git-ignored)
 ├── Audio/{input,output,references}/
 ├── Logs/
-├── Config/config.json    Models, ports, thresholds
+├── Config/config.json    Models, ports, thresholds, RAG, MCP
 ├── Config/system_prompt.txt
+├── Config/mcp.json       Local MCP servers (Git-ignored)
+├── Knowledge/            .md/.txt notes for RAG (Git-ignored)
 └── Benchmarks/           llm.json, stt.json, tts.json, end_to_end.json
 ```
 
 Flow: the app captures audio (AVFoundation, 16 kHz mono) and calls the local
 services `POST /stt` → `POST /chat` → `POST /tts/stream`. The backend uses
 Whisper MLX, Qwen 3.5 9B loaded in-process via MLX-LM, and Kokoro MLX. PCM is
-played back as it arrives, without writing a TTS file in the normal flow. Typed
+played back as it arrives, without writing a TTS file in the normal flow. Inside
+`/chat`, the backend appends relevant snippets from `Knowledge/` (RAG) and lets
+Qwen call MCP tools before answering. Typed
 conversations, STT transcripts and assistant replies are stored locally as text
 via SwiftData.
 
@@ -83,7 +95,9 @@ when explicitly requested.
 
 ## Installation
 
-Prerequisites: macOS 26+, Xcode 26+, Homebrew, uv.
+Prerequisites: Apple Silicon Mac (MLX), macOS 14+ (the Liquid Glass look
+appears on macOS 26+), Xcode 26+, [uv](https://docs.astral.sh/uv/) and XcodeGen
+(`brew install xcodegen`).
 
 ```bash
 # 1) Python backend
@@ -113,10 +127,11 @@ opening a Terminal is not required.
 
 ## Usage
 
-- **Microphone**: just speak; after voice is detected, local VAD closes ~800 ms
-  of silence. The Stop button remains available.
-- **Push to Talk**: hold `⌥ Space` to listen, release to process.
-- **Text**: type in "Ask Jarvis..." and press Enter.
+- **Microphone**: just speak; once voice is detected, the local VAD stops after
+  ~800 ms of silence. The Stop button remains available.
+- **Push to Talk**: hold `⌥ Space` to listen, release to process. The shortcut is
+  global and needs Accessibility permission (see Troubleshooting).
+- **Text**: type in "Pergunte ao Jarvis..." (Ask Jarvis) and press Enter.
 - **LLM**: local Qwen 3.5 9B, reasoning disabled to reduce latency.
 - **Voice**: Kokoro 82M, male Alex (`pm_alex`) Brazilian Portuguese voice.
 - **History**: typed messages, STT transcripts and replies are persisted
@@ -141,16 +156,46 @@ opening a Terminal is not required.
 ## Build & run
 
 See above. Final product lands in
-`DerivedData/JarvisApp-*/Build/Products/Debug/Jarvis.app` (arm64).
+`~/Library/Developer/Xcode/DerivedData/JarvisApp-*/Build/Products/Debug/Jarvis.app`
+(arm64).
 
 ## Settings
 
-- **General**: Start at Login, Speak responses, push-to-talk.
+The UI is in Portuguese; tab names in parentheses.
+
+- **General** (Geral): start at login, speak responses, push-to-talk shortcut.
 - **LLM**: model, temperature, max tokens.
-- **Voice**: Kokoro Alex pt-BR and speed.
-- **Transcription**: Whisper Turbo and language, no Apple Speech permission.
-- **Privacy**: local processing ON, network OFF.
-- **Advanced**: backend status, logs, models.
+- **Voice** (Voz): Kokoro Alex pt-BR and speech speed.
+- **Transcription** (Transcrição): Whisper Turbo and language, no Apple Speech
+  Recognition permission.
+- **Privacy** (Privacidade): local processing ON, network requests OFF.
+- **Advanced** (Avançado): backend status, logs, models.
+
+## RAG (local notes)
+
+Drop `.md`, `.markdown` or `.txt` files into `Knowledge/` (subfolders work). On
+every question the backend ranks the most relevant snippets with pure-Python
+BM25 — no embedding model, no network — and appends them to the system prompt.
+The index rebuilds itself whenever a file changes.
+
+- `GET /rag/search?q=...` shows what would be retrieved.
+- `POST /rag/reindex` forces a rebuild.
+- `/chat` returns `sources` with the files used.
+- Tune in `config.json` → `rag` (`enabled`, `dir`, `top_k`, `min_score`).
+
+## MCP (tools)
+
+The backend is an MCP client over stdio (hand-rolled JSON-RPC, no SDK). Copy
+`Config/mcp.example.json` to `Config/mcp.json` and adjust; the format matches
+Claude Desktop (`mcpServers` → `command`, `args`, `env`, `cwd`, `disabled`,
+`timeout`). Tools are exposed to Qwen as `server__tool` through its native
+function-calling template; the backend runs the call, feeds the result back and
+Qwen answers out loud. At most `mcp.max_tool_steps` rounds per question.
+
+- `GET /mcp` lists servers and tools; `POST /mcp/reload` re-reads `mcp.json`.
+- `/chat` returns `tool_calls` with name, arguments and result.
+- Local stdio servers only. Warning: an MCP server runs with your user's
+  permissions and may reach the network — enable only what you trust.
 
 ## Privacy
 
@@ -161,6 +206,8 @@ See above. Final product lands in
   - `huggingface.co`, `cdn-lfs.huggingface.co` (models)
   - `github.com`, `pypi.org`, `files.pythonhosted.org` (code/packages)
 - No audio ever leaves the device.
+- RAG only reads local files. MCP servers all ship disabled; any you enable in
+  `Config/mcp.json` run with your permissions and may use the network.
 - Persistent history contains text and metadata only; temporary audio files are
   not kept after use.
 
@@ -178,6 +225,8 @@ See above. Final product lands in
   macOS may treat each new binary as a different app. Keep using the same
   installed Release copy or set an Apple Development identity in Xcode so the
   grant survives builds.
+- **`⌥ Space` does nothing**: allow Jarvis in System Settings → Privacy &
+  Security → Accessibility and reopen the app.
 - **Mis-transcribed command**: Whisper turbo is accurate; in noisy scenes get
   closer to the mic and reduce ambient noise; VAD only closes after detecting
   speech.
@@ -214,16 +263,24 @@ models already warmed. See `Benchmarks/*.json`.
 | Kokoro Alex pt-BR TTS (warm) | 5.58 s audio in 0.151 s; RTF 0.027; 36.9× realtime |
 | End-to-end | re-run after swapping the LLM |
 
-To re-measure:
+The Kokoro figure comes from the streaming path (`/tts/stream`).
+`end_to_end.py` measures the `/conversation` endpoint (WAV), not the app's
+streaming flow.
+
+To re-measure (backend running for end-to-end; each script writes to
+`Benchmarks/` relative to its own folder):
 
 ```bash
 cd ~/Developer/Jarvis/Backend
 source .venv/bin/activate
 python llm/test_llm.py
-python stt/benchmark.py
-python tts/synthesize.py
-python scripts/end_to_end.py
+(cd stt && python benchmark.py)
+(cd scripts && python end_to_end.py)
 ```
+
+`tts/synthesize.py` is the legacy Qwen3-TTS CLI (mlx-audio): it overwrites
+`Benchmarks/tts.json` in a different format and does not measure streamed
+Kokoro.
 
 ## Update
 
@@ -235,7 +292,7 @@ cd ../JarvisApp && xcodegen generate
 
 ## Roadmap (not implemented)
 
-Wake word, tools, HomePod/AirPlay, vision, RAG, Home Assistant.
+Wake word, HomePod/AirPlay, vision, Home Assistant, embeddings for RAG, MCP over HTTP.
 
 ## Model licenses
 
