@@ -92,7 +92,9 @@ parsing) — run via Xcode / `xcodebuild test`.
 4. Default answer style: 1–2 sentences, ≤~35 words, no Markdown — enforced via
    system prompt + config, not hardcoded in Swift.
 5. Streaming TTS plays PCM as it arrives; do not reintroduce temp WAV files in
-   the normal flow. Mic captures are deleted right after transcription.
+   the normal flow. Mic captures are deleted right after transcription unless
+   the user opts into "Manter gravações de áudio" (moved to
+   `~/Library/Application Support/Jarvis/Recordings`).
 6. VAD closes after ~800 ms of silence once speech was detected; Stop button
    must always remain available mid-flow.
 7. History persistence stores **text + metadata only** (SwiftData) — never raw
