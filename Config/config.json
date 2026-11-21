@@ -18,6 +18,18 @@
     "language": "pt-br",
     "sample_rate": 24000
   },
+  "rag": {
+    "enabled": true,
+    "dir": "Knowledge",
+    "top_k": 3,
+    "min_score": 0.0
+  },
+  "mcp": {
+    "enabled": true,
+    "config": "Config/mcp.json",
+    "max_tool_steps": 4,
+    "max_result_chars": 4000
+  },
   "server": {
     "host": "127.0.0.1",
     "port": 8765

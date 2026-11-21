@@ -29,8 +29,10 @@ MICROFONE → VAD → Whisper (MLX) → Qwen 3.5 9B → Kokoro Alex pt-BR (MLX) 
 ├── Models/               Pesos locais do Qwen MLX (ignorados pelo Git)
 ├── Audio/{input,output,references}/
 ├── Logs/
-├── Config/config.json    Modelos, portas, thresholds
+├── Config/config.json    Modelos, portas, thresholds, RAG, MCP
 ├── Config/system_prompt.txt
+├── Config/mcp.json       Servidores MCP locais (ignorado pelo Git)
+├── Knowledge/            Notas .md/.txt para o RAG (ignorado pelo Git)
 └── Benchmarks/           llm.json, stt.json, tts.json, end_to_end.json
 ```
 
@@ -148,6 +150,32 @@ Ver acima. O produto final fica em
 - **Privacy**: processamento local ON, rede OFF.
 - **Advanced**: status do backend, logs, modelos.
 
+## RAG (notas locais)
+
+Coloque arquivos `.md`, `.markdown` ou `.txt` em `Knowledge/` (subpastas valem).
+A cada pergunta, o backend busca os trechos mais relevantes por BM25 em Python
+puro — sem modelo de embeddings, sem rede — e anexa ao system prompt. O índice é
+refeito sozinho quando algum arquivo muda.
+
+- `GET /rag/search?q=...` mostra o que seria recuperado.
+- `POST /rag/reindex` força reindexação.
+- `/chat` devolve `sources` com os arquivos usados.
+- Ajustes em `config.json` → `rag` (`enabled`, `dir`, `top_k`, `min_score`).
+
+## MCP (ferramentas)
+
+O backend é cliente MCP via stdio (JSON-RPC na mão, sem SDK). Copie
+`Config/mcp.example.json` para `Config/mcp.json` e ajuste; o formato é o mesmo
+do Claude Desktop (`mcpServers` → `command`, `args`, `env`, `cwd`, `disabled`,
+`timeout`). As tools aparecem para o Qwen como `servidor__tool` pelo template
+nativo de function calling; o backend executa a chamada, devolve o resultado e o
+Qwen responde em voz. Máximo de `mcp.max_tool_steps` rodadas por pergunta.
+
+- `GET /mcp` lista servidores e tools; `POST /mcp/reload` relê `mcp.json`.
+- `/chat` devolve `tool_calls` com nome, argumentos e resultado.
+- Só servidores stdio locais. Atenção: um servidor MCP roda com as permissões do
+  seu usuário e pode acessar a rede — habilite só o que você confia.
+
 ## Privacidade
 
 - Todo processamento acontece neste Mac.
@@ -232,7 +260,7 @@ cd ../JarvisApp && xcodegen generate
 
 ## Próximas etapas (não implementadas)
 
-Wake word, ferramentas (tools), HomePod/AirPlay, visão, RAG, Home Assistant.
+Wake word, HomePod/AirPlay, visão, Home Assistant, embeddings no RAG, MCP via HTTP.
 
 ## Licença dos modelos
 

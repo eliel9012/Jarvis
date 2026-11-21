@@ -68,3 +68,7 @@ Build_output/
 
 # Evidências locais de auditoria visual
 Artifacts/
+
+# Dados pessoais locais (RAG e servidores MCP)
+Knowledge/
+Config/mcp.json

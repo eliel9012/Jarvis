@@ -1,7 +1,7 @@
 import Foundation
 
-/// Contrato de ferramentas para expansão futura. Nenhuma ferramenta é
-/// exposta ao LLM nesta versão (ver FASE 24 do projeto).
+/// Contrato de ferramentas nativas em Swift (expansão futura). Ferramentas
+/// do LLM hoje vêm de servidores MCP no backend (Config/mcp.json).
 protocol ToolProtocol {
     var name: String { get }
     var description: String { get }
