@@ -127,14 +127,17 @@ ociosa — não é obrigatório abrir o Terminal.
 ## Uso
 
 - **Microfone**: fale normalmente; depois de detectar voz, o VAD local encerra após ~800 ms de silêncio. O botão Parar continua disponível.
-- **Push to Talk**: segure `⌥ Space` para ouvir, solte para processar. O atalho é
-  global e precisa de permissão de Acessibilidade (veja Troubleshooting).
+- **Push to Talk**: ligue em Ajustes → Geral; depois segure `⌥ Space` para ouvir
+  e solte para processar. Funciona com o Jarvis em foco ou em segundo plano (neste
+  caso precisa de permissão de Acessibilidade; veja Troubleshooting).
 - **Texto**: digite em "Pergunte ao Jarvis..." e pressione Enter.
 - **LLM**: Qwen 3.5 9B local, com raciocínio desativado para reduzir a latência.
 - **Voz**: Kokoro 82M, voz masculina Alex (`pm_alex`) em português brasileiro.
 - **Histórico**: mensagens digitadas, transcrições STT e respostas são persistidas localmente com sua origem.
 - **Orbe flutuante**: clique no ícone de sobreposição no canto superior direito para ocultar a janela e manter apenas o Jarvis sempre acima dos outros apps. O botão pequeno reabre a janela completa.
-- **Áudio temporário**: capturas do microfone são apagadas após a transcrição. A fala em streaming não cria WAV; o endpoint legado apaga seus órfãos automaticamente.
+- **Áudio temporário**: capturas do microfone são apagadas após a transcrição,
+  a menos que **Manter gravações de áudio** (Ajustes → Privacidade) esteja ligado;
+  aí elas vão para `~/Library/Application Support/Jarvis/Recordings`. A fala em streaming não cria WAV; o endpoint legado apaga seus órfãos automaticamente.
 
 ### Movimento e feedback visual
 
@@ -160,7 +163,8 @@ Ver acima. O produto final fica em
 - **LLM**: modelo, temperatura e máximo de tokens.
 - **Voz**: Kokoro Alex pt-BR e velocidade de fala.
 - **Transcrição**: Whisper Turbo e idioma, sem usar a permissão de Reconhecimento de Fala da Apple.
-- **Privacidade**: processamento local LIGADO, requisições de rede DESLIGADO.
+- **Privacidade**: processamento local LIGADO, requisições de rede DESLIGADO,
+  manter gravações de áudio (desligado por padrão).
 - **Avançado**: status do backend, logs, modelos.
 
 ## RAG (notas locais)
@@ -219,8 +223,9 @@ Qwen responde em voz. Máximo de `mcp.max_tool_steps` rodadas por pergunta.
   e o macOS pode considerar cada novo binário outro app. Use sempre a mesma cópia
   Release instalada ou configure uma identidade Apple Development no Xcode para
   que a autorização sobreviva entre builds.
-- **`⌥ Space` não responde**: autorize o Jarvis em System Settings → Privacy &
-  Security → Accessibility e reabra o app.
+- **`⌥ Space` não responde**: confira se o atalho está ligado em Ajustes → Geral.
+  Para usar com outro app em foco, autorize o Jarvis em System Settings →
+  Privacy & Security → Accessibility e reabra o app.
 - **Comando mal transcrito**: o Whisper turbo é preciso; se a cena for ruidosa,
   aproxime-se do microfone e reduza ruído ambiente; o VAD só encerra depois de detectar fala.
 

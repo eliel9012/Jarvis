@@ -2,9 +2,48 @@ import AVFoundation
 import Foundation
 
 enum TemporaryAudioFiles {
+    /// Pasta das capturas guardadas quando "Manter gravações de áudio" está ligado.
+    static var recordingsDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Jarvis/Recordings", isDirectory: true)
+    }
+
     static func remove(_ url: URL) {
         guard url.isFileURL else { return }
         try? FileManager.default.removeItem(at: url)
+    }
+
+    /// Move a captura para `recordingsDirectory` se `keep`; senão apaga.
+    /// Se mover falhar, apaga mesmo assim para não deixar WAV órfão no tmp.
+    @discardableResult
+    static func finishCapture(
+        _ url: URL,
+        keep: Bool,
+        now: Date = Date(),
+        directory: URL = recordingsDirectory
+    ) -> URL? {
+        guard url.isFileURL else { return nil }
+        guard keep else {
+            remove(url)
+            return nil
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+        let destination = directory.appendingPathComponent(
+            "jarvis_\(formatter.string(from: now))_\(UUID().uuidString.prefix(8)).wav"
+        )
+        do {
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true
+            )
+            try FileManager.default.moveItem(at: url, to: destination)
+            return destination
+        } catch {
+            print("[Audio] não foi possível guardar a gravação: \(error)")
+            remove(url)
+            return nil
+        }
     }
 }
 

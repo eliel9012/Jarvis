@@ -129,8 +129,9 @@ opening a Terminal is not required.
 
 - **Microphone**: just speak; once voice is detected, the local VAD stops after
   ~800 ms of silence. The Stop button remains available.
-- **Push to Talk**: hold `⌥ Space` to listen, release to process. The shortcut is
-  global and needs Accessibility permission (see Troubleshooting).
+- **Push to Talk**: turn it on in Settings → General; then hold `⌥ Space` to
+  listen and release to process. Works with Jarvis focused or in the background
+  (the latter needs Accessibility permission; see Troubleshooting).
 - **Text**: type in "Pergunte ao Jarvis..." (Ask Jarvis) and press Enter.
 - **LLM**: local Qwen 3.5 9B, reasoning disabled to reduce latency.
 - **Voice**: Kokoro 82M, male Alex (`pm_alex`) Brazilian Portuguese voice.
@@ -138,7 +139,9 @@ opening a Terminal is not required.
   locally with their origin.
 - **Floating orb**: click the overlay icon at the top-right to hide the window
   and keep only the always-on-top orb. The small button reopens the full window.
-- **Temporary audio**: microphone captures are deleted after transcription.
+- **Temporary audio**: microphone captures are deleted after transcription
+  unless **Keep audio recordings** (Settings → Privacy) is on; then they go to
+  `~/Library/Application Support/Jarvis/Recordings`.
   Streaming speech creates no WAV file; the legacy endpoint cleans up its
   leftovers automatically.
 
@@ -168,7 +171,8 @@ The UI is in Portuguese; tab names in parentheses.
 - **Voice** (Voz): Kokoro Alex pt-BR and speech speed.
 - **Transcription** (Transcrição): Whisper Turbo and language, no Apple Speech
   Recognition permission.
-- **Privacy** (Privacidade): local processing ON, network requests OFF.
+- **Privacy** (Privacidade): local processing ON, network requests OFF, keep
+  audio recordings (off by default).
 - **Advanced** (Avançado): backend status, logs, models.
 
 ## RAG (local notes)
@@ -225,8 +229,9 @@ Qwen answers out loud. At most `mcp.max_tool_steps` rounds per question.
   macOS may treat each new binary as a different app. Keep using the same
   installed Release copy or set an Apple Development identity in Xcode so the
   grant survives builds.
-- **`⌥ Space` does nothing**: allow Jarvis in System Settings → Privacy &
-  Security → Accessibility and reopen the app.
+- **`⌥ Space` does nothing**: check the shortcut is on in Settings → General.
+  To use it while another app is focused, allow Jarvis in System Settings →
+  Privacy & Security → Accessibility and reopen the app.
 - **Mis-transcribed command**: Whisper turbo is accurate; in noisy scenes get
   closer to the mic and reduce ambient noise; VAD only closes after detecting
   speech.

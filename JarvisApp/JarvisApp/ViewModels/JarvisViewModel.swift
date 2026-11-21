@@ -120,7 +120,12 @@ final class JarvisViewModel: ObservableObject {
         responseTask?.cancel()
         responseTask = nil
         audioPlayer.stop()
-        _ = microphone.stopRecording()
+        if state == .listening, let url = microphone.stopRecording() {
+            // Captura cancelada: nunca é transcrita, então não fica no tmp.
+            TemporaryAudioFiles.finishCapture(url, keep: settings.keepAudio)
+        } else {
+            _ = microphone.stopRecording()
+        }
         if state != .idle { state = .idle }
     }
 
@@ -129,11 +134,12 @@ final class JarvisViewModel: ObservableObject {
     /// O WAV fica neste Mac e é transcrito pelo Whisper MLX no backend local.
     private func processCapture() {
         guard let url = microphone.stopRecording() else { return }
+        let keepAudio = settings.keepAudio
         responseTask?.cancel()
         responseTask = Task {
             defer {
                 responseTask = nil
-                TemporaryAudioFiles.remove(url)
+                TemporaryAudioFiles.finishCapture(url, keep: keepAudio)
             }
             state = .transcribing
             do {

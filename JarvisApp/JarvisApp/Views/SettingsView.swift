@@ -117,7 +117,20 @@ private struct PrivacyTab: View {
             LabeledContent("Processamento local") { Text("LIGADO").foregroundStyle(.green).bold() }
             LabeledContent("Requisições de rede") { Text("DESLIGADO").foregroundStyle(.red).bold() }
             Toggle("Manter gravações de áudio", isOn: $keepAudio)
-            Text("Todo o processamento ocorre neste Mac. Nenhum áudio sai do dispositivo.")
+            if keepAudio {
+                LabeledContent("Pasta") {
+                    Button("Mostrar no Finder") {
+                        let dir = TemporaryAudioFiles.recordingsDirectory
+                        try? FileManager.default.createDirectory(
+                            at: dir, withIntermediateDirectories: true
+                        )
+                        NSWorkspace.shared.activateFileViewerSelecting([dir])
+                    }
+                }
+            }
+            Text(keepAudio
+                 ? "As capturas do microfone ficam em ~/Library/Application Support/Jarvis/Recordings. Nenhum áudio sai do dispositivo."
+                 : "Todo o processamento ocorre neste Mac. As capturas do microfone são apagadas após a transcrição.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
