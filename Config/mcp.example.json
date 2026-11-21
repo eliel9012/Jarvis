@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "arquivos": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "~/Documents"],
+      "disabled": true
+    },
+    "hora": {
+      "command": "uvx",
+      "args": ["mcp-server-time", "--local-timezone=America/Sao_Paulo"],
+      "disabled": true
+    }
+  }
+}

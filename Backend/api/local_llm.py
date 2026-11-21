@@ -34,6 +34,7 @@ class LocalLLMEngine:
         messages: list[dict],
         max_tokens: int,
         temperature: float,
+        tools: list[dict] | None = None,
     ) -> dict:
         from mlx_lm import stream_generate
         from mlx_lm.sample_utils import make_sampler
@@ -41,6 +42,7 @@ class LocalLLMEngine:
         model, tokenizer = self.load()
         prompt = tokenizer.apply_chat_template(
             messages,
+            tools=tools or None,
             tokenize=False,
             add_generation_prompt=True,
             enable_thinking=False,

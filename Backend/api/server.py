@@ -29,6 +29,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from local_llm import LocalLLMEngine
+from mcp_client import MCPHub, parse_tool_calls
+from rag import KnowledgeBase, format_context
 
 CONFIG_PATH = Path(__file__).resolve().parent.parent.parent / "Config" / "config.json"
 PROJECT_ROOT = CONFIG_PATH.parent.parent
@@ -42,6 +44,20 @@ LLM = CONFIG["llm"]
 LLM_MODEL = LLM["model"]
 STT_CFG = CONFIG["stt"]
 TTS_CFG = CONFIG["tts"]
+RAG_CFG = CONFIG.get("rag", {})
+MCP_CFG = CONFIG.get("mcp", {})
+
+
+def project_path(value: str) -> Path:
+    path = Path(os.path.expanduser(value))
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
+KNOWLEDGE = KnowledgeBase(project_path(RAG_CFG.get("dir", "Knowledge")))
+MCP_HUB = MCPHub(
+    project_path(MCP_CFG.get("config", "Config/mcp.json")),
+    max_result_chars=int(MCP_CFG.get("max_result_chars", 4000)),
+)
 
 SYSTEM_PROMPT = "Você é Jarvis, um assistente pessoal local."
 if SYSTEM_PROMPT_PATH.exists():
@@ -634,9 +650,20 @@ def warm_local_models() -> None:
     warm_tts_streaming()
 
 
+def start_mcp() -> None:
+    if MCP_CFG.get("enabled", True):
+        MCP_HUB.start()
+
+
 @app.on_event("startup")
 def schedule_model_warmup() -> None:
     threading.Thread(target=warm_local_models, daemon=True).start()
+    threading.Thread(target=start_mcp, daemon=True).start()
+
+
+@app.on_event("shutdown")
+def stop_mcp() -> None:
+    MCP_HUB.stop()
 
 
 class ChatMessage(BaseModel):
@@ -692,12 +719,31 @@ class ConversationStore:
 store = ConversationStore()
 
 
-def with_system_prompt(messages: list[dict]) -> list[dict]:
+def retrieve_context(messages: list[dict]) -> list[dict]:
+    """RAG: busca nas notas locais usando a última fala do usuário."""
+    if not RAG_CFG.get("enabled", True):
+        return []
+    query = next(
+        (m.get("content", "") for m in reversed(messages) if m.get("role") == "user"),
+        "",
+    )
+    try:
+        return KNOWLEDGE.search(
+            query,
+            top_k=int(RAG_CFG.get("top_k", 3)),
+            min_score=float(RAG_CFG.get("min_score", 0.0)),
+        )
+    except Exception as error:
+        print(f"[rag] busca falhou: {error}")
+        return []
+
+
+def with_system_prompt(messages: list[dict], context: str = "") -> list[dict]:
     """Mantém o prompt local como primeira instrução, inclusive no endpoint /chat."""
     conversation = [
         message for message in messages if message.get("role") != "system"
     ]
-    return [{"role": "system", "content": SYSTEM_PROMPT}, *conversation]
+    return [{"role": "system", "content": SYSTEM_PROMPT + context}, *conversation]
 
 
 def chat_llm(
@@ -709,26 +755,58 @@ def chat_llm(
     if model and model != LLM_MODEL:
         raise HTTPException(400, f"Modelo não disponível: {model}")
     started = time.perf_counter()
+    hits = retrieve_context(messages)
+    conversation = with_system_prompt(messages, format_context(hits))
+    tools = MCP_HUB.tool_schemas() if MCP_CFG.get("enabled", True) else []
+    max_steps = int(MCP_CFG.get("max_tool_steps", 4))
+    tool_log: list[dict] = []
+    usage = None
+    reasoning = ""
     try:
-        result = load_llm().generate(
-            with_system_prompt(messages),
-            max_tokens=max_tokens or LLM.get("max_tokens", 512),
-            temperature=(
-                temperature
-                if temperature is not None
-                else LLM.get("temperature", 0.5)
-            ),
-        )
+        engine = load_llm()
+        for step in range(max_steps + 1):
+            result = engine.generate(
+                conversation,
+                max_tokens=max_tokens or LLM.get("max_tokens", 512),
+                temperature=(
+                    temperature
+                    if temperature is not None
+                    else LLM.get("temperature", 0.5)
+                ),
+                tools=tools or None,
+            )
+            usage = result["usage"]
+            reasoning = result["reasoning"]
+            content, calls = (
+                parse_tool_calls(result["content"]) if tools else (result["content"], [])
+            )
+            if not calls:
+                break
+            if step == max_steps:
+                content = content or "Parei: muitas chamadas de ferramenta seguidas."
+                break
+            conversation.append({
+                "role": "assistant",
+                "content": content,
+                "tool_calls": [{"type": "function", "function": c} for c in calls],
+            })
+            for call in calls:
+                print(f"[mcp] chamando {call['name']} {call['arguments']}")
+                output = MCP_HUB.call(call["name"], call["arguments"])
+                tool_log.append({**call, "result": output})
+                conversation.append({"role": "tool", "name": call["name"], "content": output})
     except HTTPException:
         raise
     except Exception as error:
         raise HTTPException(500, f"Qwen local falhou: {error}")
     latency = time.perf_counter() - started
     return {
-        "content": result["content"],
-        "reasoning": result["reasoning"],
+        "content": content,
+        "reasoning": reasoning,
         "latency_s": round(latency, 3),
-        "usage": result["usage"],
+        "usage": usage,
+        "sources": sorted({h["source"] for h in hits}),
+        "tool_calls": tool_log,
     }
 
 
@@ -754,8 +832,39 @@ def health():
             "warmup_error": _tts_warmup_error,
             "voice": TTS_CFG.get("voice"),
         },
+        "rag": {
+            "enabled": RAG_CFG.get("enabled", True),
+            "dir": str(KNOWLEDGE.root),
+            "chunks": len(KNOWLEDGE.chunks),
+        },
+        "mcp": MCP_HUB.status(),
         "timestamp": time.time(),
     }
+
+
+@app.get("/rag/search")
+def rag_search(q: str, top_k: int = 5):
+    return {"query": q, "hits": KNOWLEDGE.search(q, top_k=top_k, min_score=0.0)}
+
+
+@app.post("/rag/reindex")
+def rag_reindex():
+    return KNOWLEDGE.reindex()
+
+
+@app.get("/mcp")
+def mcp_status():
+    return {**MCP_HUB.status(), "tools": [t["function"]["name"] for t in MCP_HUB.tool_schemas()]}
+
+
+@app.post("/mcp/reload")
+def mcp_reload():
+    with _pipeline_lock:
+        MCP_HUB.stop()
+        MCP_HUB.servers.clear()
+        MCP_HUB.errors.clear()
+        start_mcp()
+    return mcp_status()
 
 
 @app.get("/models")
