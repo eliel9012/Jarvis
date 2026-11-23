@@ -48,6 +48,36 @@ RAG_CFG = CONFIG.get("rag", {})
 MCP_CFG = CONFIG.get("mcp", {})
 
 
+def hf_cached(repo_id: str) -> bool:
+    """True se o repo do Hugging Face já tem snapshot no cache local."""
+    if "/" not in repo_id or Path(os.path.expanduser(repo_id)).exists():
+        return True  # caminho local, não precisa do Hub
+    hub = Path(os.environ.get("HF_HUB_CACHE") or (
+        Path(os.environ.get("HF_HOME", "~/.cache/huggingface")).expanduser() / "hub"
+    ))
+    snapshots = hub / f"models--{repo_id.replace('/', '--')}" / "snapshots"
+    return snapshots.is_dir() and any(p.is_dir() and any(p.iterdir()) for p in snapshots.iterdir())
+
+
+def prefer_offline_hub() -> bool:
+    """Com os modelos em cache, liga HF_HUB_OFFLINE antes do primeiro import do Hub.
+
+    Sem isso, mlx-audio/kokoro chamam snapshot_download a cada abertura: checam
+    (e às vezes rebaixam) cada arquivo pela rede, o que levava mais de um minuto.
+    """
+    if "HF_HUB_OFFLINE" in os.environ:
+        return os.environ["HF_HUB_OFFLINE"] not in ("", "0")
+    if all(hf_cached(m) for m in (STT_CFG["model"], TTS_CFG["model"])):
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        print("[hub] modelos em cache: modo offline")
+        return True
+    print("[hub] modelo ausente no cache: o primeiro uso vai baixar")
+    return False
+
+
+HF_OFFLINE = prefer_offline_hub()
+
+
 def project_path(value: str) -> Path:
     path = Path(os.path.expanduser(value))
     return path if path.is_absolute() else PROJECT_ROOT / path
@@ -69,6 +99,7 @@ app.add_middleware(
 )
 
 _stt_model = None
+_stt_warmed = False
 _llm_engine = None
 _llm_warmed = False
 _llm_warmup_error = None
@@ -645,9 +676,31 @@ def warm_llm() -> None:
         print(f"[llm] falha no aquecimento: {error}")
 
 
+def warm_stt() -> None:
+    """Carrega o Whisper e roda meio segundo de silêncio para compilar os kernels.
+
+    Antes ele só carregava na primeira fala, que pagava o load inteiro.
+    """
+    global _stt_warmed
+    tmp = OUTPUT_DIR / f"warm_{uuid.uuid4().hex}.wav"
+    try:
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(tmp, np.zeros(8000, dtype=np.float32), 16000)
+        with _pipeline_lock:
+            run_stt(str(tmp))
+        _stt_warmed = True
+        print("[stt] Whisper aquecido")
+    except Exception as error:
+        print(f"[stt] falha no aquecimento: {error}")
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def warm_local_models() -> None:
+    # TTS tem lock próprio: aquece em paralelo com LLM + STT.
+    threading.Thread(target=warm_tts_streaming, daemon=True).start()
     warm_llm()
-    warm_tts_streaming()
+    warm_stt()
 
 
 def start_mcp() -> None:
@@ -824,7 +877,8 @@ def health():
             "warmed": _llm_warmed,
             "warmup_error": _llm_warmup_error,
         },
-        "stt": {"model": STT_CFG["model"], "loaded": _stt_model is not None},
+        "stt": {"model": STT_CFG["model"], "loaded": _stt_model is not None, "warmed": _stt_warmed},
+        "hub_offline": HF_OFFLINE,
         "tts": {
             "model": TTS_CFG["model"],
             "loaded": _tts_model is not None,
