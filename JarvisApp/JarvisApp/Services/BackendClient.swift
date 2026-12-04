@@ -90,6 +90,10 @@ struct BackendClient {
         try await get("models")
     }
 
+    func ttsVoices() async throws -> TTSVoicesResponse {
+        try await get("tts/voices")
+    }
+
     func chat(
         messages: [ChatMessage],
         maxTokens: Int? = nil,
@@ -119,6 +123,7 @@ struct BackendClient {
         text: String,
         model: String? = nil,
         speed: Double = 1.0,
+        voice: String? = nil,
         refAudio: String? = nil,
         refText: String? = nil
     ) -> AsyncThrowingStream<TTSStreamEvent, Error> {
@@ -127,6 +132,7 @@ struct BackendClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = ["text": text, "speed": speed]
         if let model { body["model"] = model }
+        if let voice, !voice.isEmpty { body["voice"] = voice }
         if let refAudio { body["ref_audio"] = refAudio }
         if let refText { body["ref_text"] = refText }
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
@@ -136,9 +142,11 @@ struct BackendClient {
                 do {
                     let (bytes, response) = try await session.bytes(for: request)
                     guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                        var errorBody = Data()
+                        for try await byte in bytes where errorBody.count < 4096 { errorBody.append(byte) }
                         throw BackendError.httpStatus(
                             code: (response as? HTTPURLResponse)?.statusCode ?? -1,
-                            detail: nil
+                            detail: backendErrorDetail(from: errorBody)
                         )
                     }
                     for try await line in bytes.lines {

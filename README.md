@@ -161,7 +161,7 @@ Ver acima. O produto final fica em
 
 - **Geral**: Iniciar no login, Falar respostas, atalho push-to-talk.
 - **LLM**: modelo, temperatura e máximo de tokens.
-- **Voz**: Kokoro Alex pt-BR e velocidade de fala.
+- **Voz**: Kokoro Alex pt-BR (padrão), outras vozes Kokoro ou VibeVoice experimental, e velocidade de fala.
 - **Transcrição**: Whisper Turbo e idioma, sem usar a permissão de Reconhecimento de Fala da Apple.
 - **Privacidade**: processamento local LIGADO, requisições de rede DESLIGADO,
   manter gravações de áudio (desligado por padrão).
@@ -245,7 +245,27 @@ compatível com MLX-LM.
 ## Trocar TTS
 
 Edite `Config/config.json` → `tts.model`, `tts.voice` e `tts.language`. As vozes
-brasileiras incluídas são `pm_santa`, `pm_alex` e `pf_dora`.
+brasileiras incluídas são `pm_santa`, `pm_alex` e `pf_dora`; a lista que aparece
+nos Ajustes vem de `tts.voices`.
+
+### VibeVoice (opcional, experimental)
+
+Em **Ajustes → Voz** dá para trocar o Kokoro por duas vozes experimentais em
+português do Microsoft VibeVoice-Realtime 0.5B (feminina `pt-Spk0_woman` e
+masculina `pt-Spk1_man`). O Kokoro continua sendo o padrão. As vozes só ficam
+selecionáveis se o modelo e o tokenizer estiverem no cache local:
+
+```bash
+cd Backend && .venv/bin/hf download mlx-community/VibeVoice-Realtime-0.5B-fp16
+.venv/bin/hf download Qwen/Qwen2.5-0.5B --include "tokenizer*" "vocab.json" "merges.txt" "config.json"
+```
+
+O VibeVoice carrega sob demanda (~2 s na primeira fala), sem descarregar o Kokoro,
+e gera frase por frase. Medido no M3 Max: primeiro áudio em ~0,9 s com o modelo
+quente e RTF ~0,47, contra 0,14 s e RTF 0,03 do Kokoro. A velocidade de fala não
+se aplica, e nomes próprios às vezes saem errados na voz masculina. Configuração
+em `tts.vibevoice`; `GET /tts/voices` lista as vozes e `POST /tts/stream` aceita
+`voice` (por exemplo `vibevoice:pt-Spk0_woman`).
 
 ## Benchmark
 

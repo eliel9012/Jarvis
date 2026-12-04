@@ -165,6 +165,24 @@ struct ModelsResponse: Codable {
     }
 }
 
+struct TTSVoicesResponse: Codable {
+    let defaultVoice: String
+    let voices: [TTSVoice]
+
+    enum CodingKeys: String, CodingKey {
+        case defaultVoice = "default"
+        case voices
+    }
+}
+
+struct TTSVoice: Codable, Identifiable, Hashable {
+    let id: String
+    let engine: String
+    let label: String
+    let experimental: Bool
+    let available: Bool
+}
+
 struct STTResponse: Codable {
     let text: String
     let language: String

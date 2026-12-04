@@ -103,7 +103,10 @@ parsing) — run via Xcode / `xcodebuild test`.
    keep that behavior working when refactoring startup.
 9. Voice answers default to Kokoro `pm_alex` (pt-BR). Bundled voices:
    `pm_santa`, `pm_alex`, `pf_dora`. Swaps happen via `Config/config.json`,
-   never hardcode models in Python/Swift.
+   never hardcode models in Python/Swift. VibeVoice-Realtime 0.5B is an
+   optional, experimental per-request voice (`voice: "vibevoice:<name>"`,
+   config `tts.vibevoice`); it loads lazily beside Kokoro, must never become the
+   default, and must not be required for the offline-hub check at startup.
 10. Respect macOS **Reduce Motion** in all new animations.
 11. RAG stays local (no embedding APIs). MCP is stdio-only and every example
     server ships `disabled: true`; never enable a networked server by default.

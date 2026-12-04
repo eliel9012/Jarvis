@@ -77,19 +77,58 @@ private struct LLMTab: View {
 
 private struct VoiceTab: View {
     @ObservedObject var settings: AppSettings
+    @State private var voices: [TTSVoice] = []
+    @State private var defaultVoice = "pm_alex"
+    @State private var loadError: String?
+
+    private var selectedID: String { settings.ttsVoice.isEmpty ? defaultVoice : settings.ttsVoice }
+    private var selected: TTSVoice? { voices.first { $0.id == selectedID } }
+    private var isVibeVoice: Bool { selectedID.hasPrefix("vibevoice:") }
+
     var body: some View {
         Form {
-            LabeledContent("Modelo") { Text("Kokoro 82M MLX") }
-            LabeledContent("Voz") { Text("Alex • Masculina • pt-BR") }
-            LabeledContent("Idioma") { Text("Português do Brasil") }
+            if voices.isEmpty {
+                LabeledContent("Voz") { Text(loadError ?? "Carregando…").foregroundStyle(.secondary) }
+            } else {
+                Picker("Voz", selection: Binding(
+                    get: { selectedID },
+                    set: { settings.ttsVoice = $0 == defaultVoice ? "" : $0 }
+                )) {
+                    ForEach(voices) { voice in
+                        Text(voice.available ? voice.label : "\(voice.label) (não baixada)")
+                            .tag(voice.id)
+                            .disabled(!voice.available)
+                    }
+                }
+            }
+            LabeledContent("Modelo") {
+                Text(isVibeVoice ? "VibeVoice-Realtime 0.5B MLX" : "Kokoro 82M MLX")
+            }
             Slider(value: $settings.ttsSpeed, in: 0.5...2.0, step: 0.05) {
                 Text("Velocidade de fala: \(String(format: "%.2f", settings.ttsSpeed))x")
             }
-            Text("Voz masculina brasileira natural, com síntese de baixa latência totalmente local.")
+            .disabled(isVibeVoice)
+            Text(isVibeVoice
+                 ? "Experimental (Microsoft VibeVoice). Mais lenta que o Kokoro: o primeiro trecho leva cerca de 1 s e a velocidade não se aplica. A pronúncia de nomes pode falhar."
+                 : "Voz brasileira natural, com síntese de baixa latência totalmente local.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
+        .task { await loadVoices() }
+    }
+
+    private func loadVoices() async {
+        do {
+            let response = try await BackendClient.shared.ttsVoices()
+            defaultVoice = response.defaultVoice
+            voices = response.voices
+            if let current = voices.first(where: { $0.id == settings.ttsVoice }), !current.available {
+                settings.ttsVoice = ""
+            }
+        } catch {
+            loadError = "Backend offline"
+        }
     }
 }
 
