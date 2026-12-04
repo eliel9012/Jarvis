@@ -168,7 +168,7 @@ The UI is in Portuguese; tab names in parentheses.
 
 - **General** (Geral): start at login, speak responses, push-to-talk shortcut.
 - **LLM**: model, temperature, max tokens.
-- **Voice** (Voz): Kokoro Alex pt-BR and speech speed.
+- **Voice** (Voz): Kokoro Alex pt-BR (default), other Kokoro voices or experimental VibeVoice, and speech speed.
 - **Transcription** (Transcrição): Whisper Turbo and language, no Apple Speech
   Recognition permission.
 - **Privacy** (Privacidade): local processing ON, network requests OFF, keep
@@ -252,7 +252,27 @@ compatible model.
 ## Swap TTS
 
 Edit `Config/config.json` → `tts.model`, `tts.voice` and `tts.language`. Bundled
-Brazilian voices include `pm_santa`, `pm_alex` and `pf_dora`.
+Brazilian voices include `pm_santa`, `pm_alex` and `pf_dora`; the list shown in
+Settings comes from `tts.voices`.
+
+### VibeVoice (optional, experimental)
+
+**Settings → Voice** (Voz) can swap Kokoro for two experimental Portuguese voices
+from Microsoft VibeVoice-Realtime 0.5B (female `pt-Spk0_woman` and male
+`pt-Spk1_man`). Kokoro stays the default. The voices are only selectable when the
+model and tokenizer are in the local cache:
+
+```bash
+cd Backend && .venv/bin/hf download mlx-community/VibeVoice-Realtime-0.5B-fp16
+.venv/bin/hf download Qwen/Qwen2.5-0.5B --include "tokenizer*" "vocab.json" "merges.txt" "config.json"
+```
+
+VibeVoice loads on demand (~2 s on first use) without unloading Kokoro and
+synthesizes sentence by sentence. Measured on an M3 Max: first audio in ~0.9 s
+warm and RTF ~0.47, versus 0.14 s and RTF 0.03 for Kokoro. Speech speed does not
+apply, and the male voice sometimes mispronounces proper names. Configured under
+`tts.vibevoice`; `GET /tts/voices` lists voices and `POST /tts/stream` accepts
+`voice` (for example `vibevoice:pt-Spk0_woman`).
 
 ## Benchmarks
 

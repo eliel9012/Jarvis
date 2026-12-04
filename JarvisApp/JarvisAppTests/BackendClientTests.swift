@@ -171,6 +171,55 @@ final class BackendClientTests: XCTestCase {
         XCTAssertTrue(completed)
     }
 
+    func testTTSVoicesParsing() async throws {
+        let json = """
+        {"default":"pm_alex","voices":[
+        {"id":"pm_alex","engine":"kokoro","label":"Kokoro Alex","experimental":false,"available":true},
+        {"id":"vibevoice:pt-Spk0_woman","engine":"vibevoice","label":"VibeVoice feminina PT","experimental":true,"available":false}]}
+        """
+        MockURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.path, "/tts/voices")
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(json.utf8))
+        }
+        let result = try await client.ttsVoices()
+        XCTAssertEqual(result.defaultVoice, "pm_alex")
+        XCTAssertEqual(result.voices.map(\.id), ["pm_alex", "vibevoice:pt-Spk0_woman"])
+        XCTAssertTrue(result.voices[1].experimental)
+        XCTAssertFalse(result.voices[1].available)
+    }
+
+    func testTTSStreamSendsVoiceAndSurfacesHTTPDetail() async {
+        MockURLProtocol.requestHandler = { request in
+            let body = Self.bodyData(of: request)
+            let json = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+            XCTAssertEqual(json?["voice"] as? String, "vibevoice:pt-Spk1_man")
+            let response = HTTPURLResponse(url: request.url!, statusCode: 409, httpVersion: nil, headerFields: nil)!
+            return (response, Data("{\"detail\":\"Voz não está no cache local\"}".utf8))
+        }
+        do {
+            for try await _ in client.ttsStream(text: "Oi", voice: "vibevoice:pt-Spk1_man") {}
+            XCTFail("Deveria lançar erro para status 409")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("cache local"))
+        }
+    }
+
+    private static func bodyData(of request: URLRequest) -> Data {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return Data() }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let read = stream.read(&buffer, maxLength: buffer.count)
+            if read <= 0 { break }
+            data.append(buffer, count: read)
+        }
+        return data
+    }
+
     func testHTTPErrorPropagation() async {
         MockURLProtocol.requestHandler = { request in
             let response = HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!

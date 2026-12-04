@@ -6,7 +6,8 @@ Endpoints:
   POST /stt          (upload wav)
   POST /chat         {messages: [{role, content}]}
   POST /tts          {text, speed, ref_audio?, ref_text?}
-  POST /tts/stream   {text, speed, ref_audio?, ref_text?} -> NDJSON/PCM16
+  POST /tts/stream   {text, speed, voice?, ref_audio?, ref_text?} -> NDJSON/PCM16
+  GET  /tts/voices
   POST /conversation (upload wav -> STT -> LLM -> TTS)
 """
 import base64
@@ -48,15 +49,26 @@ RAG_CFG = CONFIG.get("rag", {})
 MCP_CFG = CONFIG.get("mcp", {})
 
 
-def hf_cached(repo_id: str) -> bool:
-    """True se o repo do Hugging Face já tem snapshot no cache local."""
-    if "/" not in repo_id or Path(os.path.expanduser(repo_id)).exists():
-        return True  # caminho local, não precisa do Hub
+def hf_snapshot(repo_id: str) -> Path | None:
+    """Pasta local do snapshot mais recente de um repo do Hugging Face, se houver."""
+    local = Path(os.path.expanduser(repo_id))
+    if local.exists():
+        return local
     hub = Path(os.environ.get("HF_HUB_CACHE") or (
         Path(os.environ.get("HF_HOME", "~/.cache/huggingface")).expanduser() / "hub"
     ))
     snapshots = hub / f"models--{repo_id.replace('/', '--')}" / "snapshots"
-    return snapshots.is_dir() and any(p.is_dir() and any(p.iterdir()) for p in snapshots.iterdir())
+    if not snapshots.is_dir():
+        return None
+    filled = [p for p in snapshots.iterdir() if p.is_dir() and any(p.iterdir())]
+    return max(filled, key=lambda p: p.stat().st_mtime) if filled else None
+
+
+def hf_cached(repo_id: str) -> bool:
+    """True se o repo do Hugging Face já tem snapshot no cache local."""
+    if "/" not in repo_id:
+        return True  # caminho local, não precisa do Hub
+    return hf_snapshot(repo_id) is not None
 
 
 def prefer_offline_hub() -> bool:
@@ -107,6 +119,7 @@ _tts_model = None
 _tts_model_id = None
 _tts_warmed = False
 _tts_warmup_error = None
+_vibevoice_model = None
 
 # Os modelos MLX globais não são thread-safe. STT/LLM e TTS usam locks separados:
 # isso impede duas gerações do mesmo modelo de se misturarem, mas permite aquecer
@@ -122,6 +135,24 @@ def load_stt():
         print(f"[stt] carregando {STT_CFG['model']} ...")
         _stt_model = load_stt_model(model_path=STT_CFG["model"])
     return _stt_model
+
+
+def load_vibevoice():
+    """Carrega o VibeVoice-Realtime sob demanda, sem descarregar o Kokoro."""
+    global _vibevoice_model
+    if _vibevoice_model is None:
+        repo = vibevoice_cfg().get("model", "")
+        snapshot = hf_snapshot(repo) if repo else None
+        if snapshot is None:
+            raise RuntimeError(
+                f"VibeVoice ({repo or 'sem modelo configurado'}) não está no cache local"
+            )
+        from mlx_audio.tts.utils import load_model as load_tts_model
+
+        print(f"[tts] carregando {repo} ...")
+        # O mlx-audio deduz o tipo do modelo pelo nome da pasta; o snapshot é um hash.
+        _vibevoice_model = load_tts_model(model_path=str(snapshot), model_name_parts=["vibevoice"])
+    return _vibevoice_model
 
 
 def configured_llm_path() -> Path:
@@ -217,6 +248,46 @@ def normalize_tts_text(text: str) -> str:
         if unicodedata.category(character) not in {"Cs", "So"}
     )
     return re.sub(r"\s+", " ", text).strip()
+
+
+VIBEVOICE_PREFIX = "vibevoice:"
+
+
+def vibevoice_cfg() -> dict:
+    return TTS_CFG.get("vibevoice") or {}
+
+
+def default_tts_voice() -> str:
+    return TTS_CFG.get("voice", "pm_alex")
+
+
+def tts_voices() -> list[dict]:
+    """Vozes que o app pode escolher. VibeVoice só aparece disponível se estiver em cache."""
+    kokoro = TTS_CFG.get("voices") or [default_tts_voice()]
+    if isinstance(kokoro, list):
+        kokoro = {v: f"Kokoro {v}" for v in kokoro}
+    voices = [
+        {"id": v, "engine": "kokoro", "label": label, "experimental": False, "available": True}
+        for v, label in kokoro.items()
+    ]
+    vv = vibevoice_cfg()
+    if vv.get("model"):
+        snapshot = hf_snapshot(vv["model"])
+        tokenizer_ok = hf_cached(vv.get("tokenizer", "Qwen/Qwen2.5-0.5B"))
+        for name, label in (vv.get("voices") or {}).items():
+            available = bool(
+                snapshot and tokenizer_ok and (snapshot / "voices" / f"{name}.safetensors").exists()
+            )
+            voices.append(
+                {
+                    "id": VIBEVOICE_PREFIX + name,
+                    "engine": "vibevoice",
+                    "label": label,
+                    "experimental": True,
+                    "available": available,
+                }
+            )
+    return voices
 
 
 def split_tts_text(text: str, max_chars: int = 160) -> list[str]:
@@ -484,10 +555,14 @@ def stream_tts_audio(
     speed: float = 1.0,
     ref_audio: str | None = None,
     ref_text: str | None = None,
+    voice: str | None = None,
 ):
     """Entrega PCM16 mono em NDJSON assim que cada bloco do modelo fica pronto."""
+    if voice and voice.startswith(VIBEVOICE_PREFIX):
+        yield from stream_vibevoice_audio(text, voice[len(VIBEVOICE_PREFIX):])
+        return
     if is_kokoro_tts(model_id):
-        yield from stream_kokoro_audio(text, model_id, speed)
+        yield from stream_kokoro_audio(text, model_id, speed, voice)
         return
 
     cleaned = normalize_tts_text(text)
@@ -562,7 +637,18 @@ def stream_tts_audio(
             decoder.reset_streaming_state()
 
 
-def stream_kokoro_audio(text: str, model_id: str, speed: float = 1.0):
+def _pcm_event(audio: np.ndarray, sample_rate: int) -> bytes:
+    pcm = (np.clip(audio, -0.95, 0.95) * 32767.0).astype("<i2").tobytes()
+    return _stream_event(
+        {
+            "type": "audio",
+            "sample_rate": sample_rate,
+            "pcm_s16le": base64.b64encode(pcm).decode("ascii"),
+        }
+    )
+
+
+def stream_kokoro_audio(text: str, model_id: str, speed: float = 1.0, voice: str | None = None):
     """Gera frases curtas com Kokoro e entrega cada uma diretamente ao player."""
     chunks = split_tts_text(text, max_chars=220)
     if not chunks:
@@ -579,7 +665,7 @@ def stream_kokoro_audio(text: str, model_id: str, speed: float = 1.0):
             for chunk in chunks:
                 result = model.generate(
                     chunk,
-                    voice=TTS_CFG.get("voice", "pm_alex"),
+                    voice=voice or default_tts_voice(),
                     speed=speed,
                     sample_rate=sample_rate,
                     language=TTS_CFG.get("language", "pt-br"),
@@ -587,15 +673,8 @@ def stream_kokoro_audio(text: str, model_id: str, speed: float = 1.0):
                 audio = np.asarray(result.audio, dtype=np.float32).reshape(-1)
                 if not audio.size:
                     continue
-                pcm = (np.clip(audio, -0.95, 0.95) * 32767.0).astype("<i2").tobytes()
                 total_samples += audio.size
-                yield _stream_event(
-                    {
-                        "type": "audio",
-                        "sample_rate": sample_rate,
-                        "pcm_s16le": base64.b64encode(pcm).decode("ascii"),
-                    }
-                )
+                yield _pcm_event(audio, sample_rate)
         if not total_samples:
             yield _stream_event({"type": "error", "detail": "TTS não gerou áudio"})
             return
@@ -613,6 +692,60 @@ def stream_kokoro_audio(text: str, model_id: str, speed: float = 1.0):
         raise
     except Exception as error:
         yield _stream_event({"type": "error", "detail": f"TTS falhou: {error}"})
+
+
+def stream_vibevoice_audio(text: str, voice: str):
+    """VibeVoice-Realtime (experimental): só entrega áudio no fim de cada geração,
+    então fatia por frase curta para o primeiro trecho tocar mais cedo."""
+    max_chars = int(vibevoice_cfg().get("max_chars", 120))
+    chunks = [
+        piece
+        for sentence in re.split(r"(?<=[.!?…])\s+", normalize_tts_text(text))
+        for piece in split_tts_text(sentence, max_chars=max_chars)
+    ]
+    if not chunks:
+        yield _stream_event({"type": "error", "detail": "Texto vazio para TTS"})
+        return
+
+    cfg = vibevoice_cfg()
+    started = time.perf_counter()
+    total_samples = 0
+    sample_rate = 24_000
+    try:
+        with _tts_lock:
+            model = load_vibevoice()
+            sample_rate = int(model.sample_rate)
+            yield _stream_event({"type": "ready", "sample_rate": sample_rate})
+            for chunk in chunks:
+                for result in model.generate(
+                    text=chunk,
+                    voice=voice,
+                    cfg_scale=cfg.get("cfg_scale", 1.5),
+                    ddpm_steps=cfg.get("ddpm_steps"),
+                    verbose=False,
+                ):
+                    audio = np.asarray(result.audio, dtype=np.float32).reshape(-1)
+                    if not audio.size:
+                        continue
+                    total_samples += audio.size
+                    yield _pcm_event(audio, sample_rate)
+        if not total_samples:
+            yield _stream_event({"type": "error", "detail": "TTS não gerou áudio"})
+            return
+        total = time.perf_counter() - started
+        duration = total_samples / sample_rate
+        yield _stream_event(
+            {
+                "type": "done",
+                "audio_duration_s": round(duration, 3),
+                "total_s": round(total, 3),
+                "rtf": round(total / duration, 3) if duration else None,
+            }
+        )
+    except GeneratorExit:
+        raise
+    except Exception as error:
+        yield _stream_event({"type": "error", "detail": f"VibeVoice falhou: {error}"})
 
 
 def warm_tts_streaming() -> None:
@@ -737,6 +870,7 @@ class TTSRequest(BaseModel):
     speed: float = 1.0
     ref_audio: str | None = None
     ref_text: str | None = None
+    voice: str | None = None
 
 
 class ConversationStore:
@@ -885,6 +1019,7 @@ def health():
             "warmed": _tts_warmed,
             "warmup_error": _tts_warmup_error,
             "voice": TTS_CFG.get("voice"),
+            "vibevoice_loaded": _vibevoice_model is not None,
         },
         "rag": {
             "enabled": RAG_CFG.get("enabled", True),
@@ -937,6 +1072,11 @@ def models():
     }
 
 
+@app.get("/tts/voices")
+def list_tts_voices():
+    return {"default": default_tts_voice(), "voices": tts_voices()}
+
+
 @app.post("/stt")
 def stt(file: UploadFile = File(...)):
     tmp = OUTPUT_DIR / f"in_{uuid.uuid4().hex}.wav"
@@ -985,8 +1125,15 @@ def tts_stream(req: TTSRequest):
     if not normalize_tts_text(req.text):
         raise HTTPException(400, "Texto vazio para TTS")
     model_id = req.model or TTS_CFG["model"]
+    voice = req.voice or None
+    if voice is not None:
+        known = {v["id"]: v for v in tts_voices()}
+        if voice not in known:
+            raise HTTPException(400, f"Voz desconhecida: {voice}")
+        if not known[voice]["available"]:
+            raise HTTPException(409, f"Voz {voice} não está no cache local")
     return StreamingResponse(
-        stream_tts_audio(req.text, model_id, req.speed, req.ref_audio, req.ref_text),
+        stream_tts_audio(req.text, model_id, req.speed, req.ref_audio, req.ref_text, voice),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )

@@ -16,7 +16,22 @@
     "model": "mlx-community/Kokoro-82M-bf16",
     "voice": "pm_alex",
     "language": "pt-br",
-    "sample_rate": 24000
+    "sample_rate": 24000,
+    "voices": {
+      "pm_alex": "Kokoro Alex (masculina, pt-BR)",
+      "pm_santa": "Kokoro Santa (masculina, pt-BR)",
+      "pf_dora": "Kokoro Dora (feminina, pt-BR)"
+    },
+    "vibevoice": {
+      "model": "mlx-community/VibeVoice-Realtime-0.5B-fp16",
+      "tokenizer": "Qwen/Qwen2.5-0.5B",
+      "voices": {
+        "pt-Spk0_woman": "VibeVoice feminina PT (experimental)",
+        "pt-Spk1_man": "VibeVoice masculina PT (experimental)"
+      },
+      "cfg_scale": 1.5,
+      "max_chars": 120
+    }
   },
   "rag": {
     "enabled": true,

@@ -191,7 +191,8 @@ final class JarvisViewModel: ObservableObject {
                 state = .synthesizing
                 let stream = client.ttsStream(
                     text: answer,
-                    speed: settings.ttsSpeed
+                    speed: settings.ttsSpeed,
+                    voice: settings.ttsVoice.isEmpty ? nil : settings.ttsVoice
                 )
                 try Task.checkCancellation()
                 try await audioPlayer.play(stream: stream) {
